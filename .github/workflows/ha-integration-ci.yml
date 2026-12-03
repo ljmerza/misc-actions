@@ -132,7 +132,14 @@ jobs:
 
   pytest:
     name: Pytest (${{ matrix.name || matrix['requirements-file'] || 'uv sync' }})
+    # An empty matrix is a hard error, so "[]" skips the job instead.
+    if: fromJSON(inputs.test-matrix)[0] != null
     runs-on: ubuntu-latest
+    env:
+      # python-test passes python-version to `uv venv` but not to `uv sync`,
+      # which would otherwise pick the newest Python it finds. uv pip still
+      # installs into .venv: it searches virtual environments first.
+      UV_PYTHON: ${{ matrix['python-version'] || inputs.python-version }}
     strategy:
       fail-fast: false
       matrix:

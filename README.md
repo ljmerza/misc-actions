@@ -620,7 +620,7 @@ jobs:
 
 | Input | Required | Default | Description |
 |-------|----------|---------|-------------|
-| `test-matrix` | no | `[{"name": "tests", "requirements-file": "requirements_test.txt"}]` | JSON list of pytest runs, one object per HA version (keys below) |
+| `test-matrix` | no | `[{"name": "tests", "requirements-file": "requirements_test.txt"}]` | JSON list of pytest runs, one object per HA version (keys below). `[]` skips pytest |
 | `python-version` | no | `3.14` | Python for matrix entries that don't set one |
 | `prerelease` | no | `allow` | uv pre-release strategy for entries that don't set one, also used by mypy |
 | `coverage-source` | no | `custom_components` | Comma-separated packages or paths for `--cov=`. Empty runs plain pytest |
@@ -653,7 +653,7 @@ name when omitted:
 | `requirements-file` | pip requirements to install. **Omit for `uv sync --frozen --group dev`** |
 | `extra-packages` | Packages installed after the main install |
 | `prerelease` | uv pre-release strategy |
-| `python-version` | Python version. HA 2026.3 and later need 3.14 |
+| `python-version` | Python version. HA 2026.3 and later need 3.14. Also applies to `uv sync` (set as `UV_PYTHON`) |
 
 The ha-procare-connect pattern is one requirements file per supported HA: the
 oldest in `hacs.json` and the newest the suite is pinned to. Each pins one
@@ -743,7 +743,7 @@ jobs:
 | `title` | no | `""` | Release title. Empty uses `<hacs.json name> <tag>`, or the tag alone |
 | `domain` | no | `""` | Directory under `custom_components/`. Empty detects it when there is exactly one |
 | `changelog-file` | no | `CHANGELOG.md` | Changelog to take the notes from |
-| `tests` | no | `true` | Run the pytest matrix before releasing. Turn off for repos with no tests |
+| `tests` | no | `true` | Run the pytest matrix before releasing. Turn off (or pass `test-matrix: "[]"`) for repos with no tests |
 | `test-matrix` | no | _(as CI)_ | See [`ha-integration-ci.yml`](.github/workflows/ha-integration-ci.yml) |
 | `python-version` | no | `3.14` | As CI |
 | `prerelease` | no | `allow` | As CI: the uv strategy, not the GitHub prerelease flag |

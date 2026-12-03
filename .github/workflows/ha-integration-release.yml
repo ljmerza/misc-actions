@@ -131,7 +131,8 @@ jobs:
   tests:
     name: Tests
     needs: version
-    if: inputs.tests
+    # A "[]" matrix would skip every job in the called workflow; skip the gate here.
+    if: inputs.tests && fromJSON(inputs.test-matrix)[0] != null
     permissions:
       contents: read
     uses: ljmerza/misc-actions/.github/workflows/ha-integration-ci.yml@v2
