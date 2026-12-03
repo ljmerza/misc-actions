@@ -48,8 +48,20 @@ Run Ruff linter and formatter checks using uv.
 |-------|----------|---------|-------------|
 | `python-version` | no | `3.12` | Python version to install |
 | `working-directory` | no | `.` | Directory to lint |
+| `ruff-version` | no | `""` | Run this Ruff release through `uvx` (`0.15.10`, `latest`) instead of the project's dev group |
+| `format-check` | no | `true` | Also run `ruff format --check` |
+| `paths` | no | `.` | Whitespace-separated paths to check |
 
-> Requires `[dependency-groups] dev` in `pyproject.toml` with ruff as a dependency.
+> By default, requires `[dependency-groups] dev` in `pyproject.toml` with ruff as a dependency.
+> Set `ruff-version` for repos with no `pyproject.toml`/`uv.lock`; nothing is synced then:
+
+```yaml
+- uses: ljmerza/misc-actions/actions/ruff-lint@v2
+  with:
+    ruff-version: "0.15.10"
+    format-check: "false"
+    paths: custom_components tests
+```
 
 ---
 
@@ -90,6 +102,7 @@ Run pytest via uv, optionally with coverage and a Codecov upload.
 | `python-version` | no | `3.12` | Python version |
 | `working-directory` | no | `.` | Project root |
 | `coverage-source` | no | `""` | Comma-separated packages for `--cov=`. Empty runs plain pytest and skips the Codecov upload |
+| `coverage-fail-under` | no | `""` | Fail below this total coverage percentage (`--cov-fail-under`). Ignored without `coverage-source` |
 | `requirements-file` | no | `""` | Install from this pip requirements file instead of `uv sync` |
 | `extra-packages` | no | `""` | Extra packages installed after the main install |
 | `prerelease` | no | `if-necessary-or-explicit` | uv pre-release strategy for the two installs above |
@@ -361,6 +374,7 @@ Create a GitHub Release for an existing tag, attaching a build artifact uploaded
 | `artifact-name` | no | `dist` | Artifact to download and attach; empty releases without assets |
 | `artifact-path` | no | `dist` | Directory to download the artifact into |
 | `generate-notes` | no | `true` | Let GitHub write the notes from commits and PRs |
+| `notes-file` | no | `""` | Markdown file to use as the notes. With `generate-notes`, gh puts it above the generated notes |
 | `verify-tag` | no | `true` | Abort rather than create the tag if it does not already exist |
 | `prerelease` | no | `false` | Mark the release as a prerelease |
 | `github-token` | **yes** | — | Token with `contents: write` |

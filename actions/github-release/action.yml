@@ -21,6 +21,13 @@ inputs:
     description: Let GitHub write the release notes from the commits and PRs since the last release
     required: false
     default: "true"
+  notes-file:
+    description: >-
+      Markdown file to use as the release notes (passed to `gh release create --notes-file`).
+      Combined with generate-notes, gh puts this file's text above the generated notes.
+      Empty uses no file.
+    required: false
+    default: ""
   verify-tag:
     description: Abort rather than create the tag if it does not already exist
     required: false
@@ -52,6 +59,7 @@ runs:
         ARTIFACT_NAME: ${{ inputs.artifact-name }}
         ARTIFACT_PATH: ${{ inputs.artifact-path }}
         GENERATE_NOTES: ${{ inputs.generate-notes }}
+        NOTES_FILE: ${{ inputs.notes-file }}
         VERIFY_TAG: ${{ inputs.verify-tag }}
         PRERELEASE: ${{ inputs.prerelease }}
       run: |
@@ -61,6 +69,13 @@ runs:
         fi
         if [ "$GENERATE_NOTES" = "true" ]; then
           ARGS+=(--generate-notes)
+        fi
+        if [ -n "$NOTES_FILE" ]; then
+          if [ ! -f "$NOTES_FILE" ]; then
+            echo "::error::notes-file '$NOTES_FILE' does not exist"
+            exit 1
+          fi
+          ARGS+=(--notes-file "$NOTES_FILE")
         fi
         if [ "$VERIFY_TAG" = "true" ]; then
           ARGS+=(--verify-tag)
