@@ -1,0 +1,254 @@
+name: HA Integration Release
+
+on:
+  workflow_call:
+    inputs:
+      title:
+        description: Release title. Empty uses "<hacs.json name> <tag>", or the tag alone without a hacs.json name.
+        type: string
+        default: ""
+      domain:
+        description: Integration directory under custom_components/. Empty detects it when there is exactly one.
+        type: string
+        default: ""
+      changelog-file:
+        description: >-
+          Changelog to take the release notes from. Its section for the version is used when
+          it has one; otherwise GitHub generates the notes.
+        type: string
+        default: "CHANGELOG.md"
+      tests:
+        description: Run the pytest matrix as a gate before releasing
+        type: boolean
+        default: true
+      test-matrix:
+        description: Same as ha-integration-ci.yml
+        type: string
+        default: '[{"name": "tests", "requirements-file": "requirements_test.txt"}]'
+      python-version:
+        description: Same as ha-integration-ci.yml
+        type: string
+        default: "3.14"
+      prerelease:
+        description: Same as ha-integration-ci.yml (the uv pre-release strategy, not the GitHub release flag)
+        type: string
+        default: "allow"
+      coverage-source:
+        description: Same as ha-integration-ci.yml
+        type: string
+        default: "custom_components"
+      coverage-fail-under:
+        description: Same as ha-integration-ci.yml
+        type: string
+        default: ""
+      env-vars:
+        description: Same as ha-integration-ci.yml
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+jobs:
+  version:
+    name: Check version
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.check.outputs.tag }}
+      version: ${{ steps.check.outputs.version }}
+      domain: ${{ steps.check.outputs.domain }}
+      zip-filename: ${{ steps.check.outputs.zip-filename }}
+      title: ${{ steps.check.outputs.title }}
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Manifest version matches the tag
+        id: check
+        env:
+          DOMAIN: ${{ inputs.domain }}
+          TITLE: ${{ inputs.title }}
+        run: |
+          set -euo pipefail
+          if [ "$GITHUB_REF_TYPE" != "tag" ]; then
+            echo "::error::run this on a tag push (got $GITHUB_REF_TYPE '$GITHUB_REF_NAME')"
+            exit 1
+          fi
+          TAG="$GITHUB_REF_NAME"
+          VERSION="${TAG#v}"
+
+          if [ -z "$DOMAIN" ]; then
+            shopt -s nullglob
+            MANIFESTS=(custom_components/*/manifest.json)
+            shopt -u nullglob
+            if [ ${#MANIFESTS[@]} -ne 1 ]; then
+              echo "::error::found ${#MANIFESTS[@]} custom_components/*/manifest.json; set the domain input"
+              exit 1
+            fi
+            DOMAIN=$(basename "$(dirname "${MANIFESTS[0]}")")
+          fi
+          MANIFEST="custom_components/$DOMAIN/manifest.json"
+          if [ ! -f "$MANIFEST" ]; then
+            echo "::error::$MANIFEST does not exist"
+            exit 1
+          fi
+
+          # jq rather than grep: some manifests have CRLF line endings.
+          MANIFEST_VERSION=$(jq -r '.version // empty' "$MANIFEST")
+          if [ "$MANIFEST_VERSION" != "$VERSION" ]; then
+            echo "::error file=$MANIFEST::tag $TAG does not match manifest version '$MANIFEST_VERSION'. Bump the manifest, then tag that commit."
+            exit 1
+          fi
+
+          # hacs.json zip_release: HACS downloads the named asset and extracts it into
+          # custom_components/<domain>/. Without it HACS uses the tag's source and no
+          # asset is built.
+          ZIP_FILENAME=""
+          NAME=""
+          if [ -f hacs.json ]; then
+            if [ "$(jq -r '.zip_release // false' hacs.json)" = "true" ]; then
+              ZIP_FILENAME=$(jq -r '.filename // empty' hacs.json)
+              if [ -z "$ZIP_FILENAME" ]; then
+                echo "::error file=hacs.json::zip_release is set but filename is not"
+                exit 1
+              fi
+            fi
+            NAME=$(jq -r '.name // empty' hacs.json)
+          fi
+
+          if [ -z "$TITLE" ]; then
+            TITLE="${NAME:+$NAME }$TAG"
+          fi
+
+          {
+            echo "tag=$TAG"
+            echo "version=$VERSION"
+            echo "domain=$DOMAIN"
+            echo "zip-filename=$ZIP_FILENAME"
+            echo "title=$TITLE"
+          } >> "$GITHUB_OUTPUT"
+          echo "releasing $DOMAIN $VERSION as '$TITLE'${ZIP_FILENAME:+ with $ZIP_FILENAME}"
+
+  tests:
+    name: Tests
+    needs: version
+    # A "[]" matrix would skip every job in the called workflow; skip the gate here.
+    if: inputs.tests && fromJSON(inputs.test-matrix)[0] != null
+    permissions:
+      contents: read
+    uses: ljmerza/misc-actions/.github/workflows/ha-integration-ci.yml@v2
+    with:
+      test-matrix: ${{ inputs.test-matrix }}
+      python-version: ${{ inputs.python-version }}
+      prerelease: ${{ inputs.prerelease }}
+      coverage-source: ${{ inputs.coverage-source }}
+      coverage-fail-under: ${{ inputs.coverage-fail-under }}
+      env-vars: ${{ inputs.env-vars }}
+      hassfest: false
+      hacs: false
+
+  build:
+    name: Build release asset
+    needs: [version, tests]
+    # Runs when the tests passed or were turned off, never when they failed.
+    if: >-
+      !cancelled()
+      && needs.version.result == 'success'
+      && (needs.tests.result == 'success' || needs.tests.result == 'skipped')
+    runs-on: ubuntu-latest
+    outputs:
+      artifact: ${{ steps.zip.outputs.artifact }}
+    steps:
+      - uses: actions/checkout@v6
+        if: needs.version.outputs.zip-filename != ''
+
+      # The zip holds the integration's files at its root, which is how HACS
+      # extracts a zip_release asset.
+      - name: Build the zip
+        id: zip
+        if: needs.version.outputs.zip-filename != ''
+        env:
+          DOMAIN: ${{ needs.version.outputs.domain }}
+          ZIP_FILENAME: ${{ needs.version.outputs.zip-filename }}
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          (cd "custom_components/$DOMAIN" && zip -r "$GITHUB_WORKSPACE/dist/$ZIP_FILENAME" . -x '*__pycache__*' '*.pyc')
+          echo "artifact=integration-zip" >> "$GITHUB_OUTPUT"
+
+      - name: Upload the zip
+        if: needs.version.outputs.zip-filename != ''
+        uses: actions/upload-artifact@v7
+        with:
+          name: integration-zip
+          path: dist/${{ needs.version.outputs.zip-filename }}
+          if-no-files-found: error
+
+  release:
+    name: GitHub release
+    needs: [version, build]
+    if: >-
+      !cancelled()
+      && needs.version.result == 'success'
+      && needs.build.result == 'success'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      # github-release passes --verify-tag, which shells out to git.
+      - uses: actions/checkout@v6
+
+      - name: Release notes from the changelog
+        id: notes
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+          CHANGELOG: ${{ inputs.changelog-file }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import os
+          import re
+          from pathlib import Path
+
+          version = os.environ["VERSION"]
+          changelog = Path(os.environ["CHANGELOG"])
+          out = Path(os.environ["RUNNER_TEMP"]) / "release-notes.md"
+          notes_file = ""
+
+          if changelog.is_file():
+              v = re.escape(version)
+              # "## [1.2.0]", "## 1.2.0", "## [1.2.0] - 2026-01-01", "## [1.2.0] — 2026-01-01"
+              heading = re.compile(rf"^##\s+(\[{v}\]|{v})(\s+[-–—]\s+.*)?\s*$")
+              section, found = [], False
+              # splitlines() drops CRLF endings too.
+              for line in changelog.read_text(encoding="utf-8").splitlines():
+                  if not found:
+                      found = bool(heading.match(line))
+                  elif re.match(r"^##(?!#)", line):
+                      break
+                  else:
+                      section.append(line.rstrip())
+              body = "\n".join(section).strip("\n")
+              if body.strip():
+                  out.write_text(body + "\n", encoding="utf-8")
+                  notes_file = str(out)
+                  print(f"using the {version} section of {changelog}")
+              elif found:
+                  print(f"::warning::{changelog} has an empty {version} section; generating notes")
+              else:
+                  print(f"no {version} section in {changelog}; generating notes")
+          else:
+              print(f"no {changelog}; generating notes")
+
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as fh:
+              fh.write(f"file={notes_file}\n")
+          PY
+
+      - uses: ljmerza/misc-actions/actions/github-release@v2
+        with:
+          tag: ${{ needs.version.outputs.tag }}
+          title: ${{ needs.version.outputs.title }}
+          artifact-name: ${{ needs.build.outputs.artifact }}
+          artifact-path: dist
+          notes-file: ${{ steps.notes.outputs.file }}
+          generate-notes: ${{ steps.notes.outputs.file == '' }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}

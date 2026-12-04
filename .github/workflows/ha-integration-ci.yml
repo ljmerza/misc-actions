@@ -1,0 +1,202 @@
+name: HA Integration CI
+
+on:
+  workflow_call:
+    inputs:
+      test-matrix:
+        description: >-
+          JSON list of pytest runs, one object per Home Assistant version. Keys per
+          entry: name, requirements-file (omit for `uv sync --frozen --group dev`),
+          extra-packages, prerelease, python-version. Missing keys fall back to the
+          workflow inputs of the same name.
+        type: string
+        default: '[{"name": "tests", "requirements-file": "requirements_test.txt"}]'
+      python-version:
+        description: Python version for matrix entries that do not set their own
+        type: string
+        default: "3.14"
+      prerelease:
+        description: >-
+          uv pre-release strategy for entries that do not set their own. "allow" because
+          several Home Assistant releases pin a pre-release (aiohasupervisor==0.2.2b5).
+        type: string
+        default: "allow"
+      coverage-source:
+        description: Comma-separated packages or paths for --cov. Empty runs pytest without coverage.
+        type: string
+        default: "custom_components"
+      coverage-fail-under:
+        description: Fail a test run whose total coverage is below this percentage. Empty skips the check.
+        type: string
+        default: ""
+      env-vars:
+        description: Newline-separated KEY=VALUE environment variables for the tests
+        type: string
+        default: ""
+      hassfest:
+        description: Run hassfest
+        type: boolean
+        default: true
+      hacs:
+        description: Run the HACS validation
+        type: boolean
+        default: true
+      hacs-category:
+        description: HACS category
+        type: string
+        default: "integration"
+      hacs-ignore:
+        description: Space-separated HACS checks to skip (e.g. "brands")
+        type: string
+        default: ""
+      ruff:
+        description: Run Ruff
+        type: boolean
+        default: false
+      ruff-version:
+        description: >-
+          Ruff release run through uvx ("latest" or e.g. "0.15.10"). Empty uses the ruff in
+          the project's uv.lock dev group.
+        type: string
+        default: "latest"
+      ruff-paths:
+        description: Whitespace-separated paths for Ruff to check
+        type: string
+        default: "."
+      ruff-format-check:
+        description: Also run `ruff format --check`
+        type: boolean
+        default: false
+      mypy:
+        description: Run mypy. Strictness and the files to check come from the repo's mypy config.
+        type: boolean
+        default: false
+      mypy-requirements-file:
+        description: >-
+          Requirements file to install for mypy. Leave it and mypy-extra-packages empty to
+          use `uv sync --frozen --group dev` instead.
+        type: string
+        default: ""
+      mypy-extra-packages:
+        description: Extra packages installed for mypy, after mypy-requirements-file
+        type: string
+        default: ""
+      mypy-python-version:
+        description: Python version for mypy. Empty uses python-version.
+        type: string
+        default: ""
+      mypy-args:
+        description: Extra arguments passed to mypy
+        type: string
+        default: ""
+    secrets:
+      CODECOV_TOKEN:
+        description: Codecov upload token (skip upload if not provided)
+        required: false
+
+permissions:
+  contents: read
+
+jobs:
+  hassfest:
+    name: Hassfest
+    if: inputs.hassfest
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: home-assistant/actions/hassfest@master
+
+  hacs:
+    name: HACS
+    if: inputs.hacs
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: hacs/action@main
+        with:
+          category: ${{ inputs.hacs-category }}
+          ignore: ${{ inputs.hacs-ignore }}
+
+  ruff:
+    name: Ruff
+    if: inputs.ruff
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: ljmerza/misc-actions/actions/ruff-lint@v2
+        with:
+          python-version: ${{ inputs.python-version }}
+          ruff-version: ${{ inputs.ruff-version }}
+          paths: ${{ inputs.ruff-paths }}
+          format-check: ${{ inputs.ruff-format-check }}
+
+  pytest:
+    name: Pytest (${{ matrix.name || matrix['requirements-file'] || 'uv sync' }})
+    # An empty matrix is a hard error, so "[]" skips the job instead.
+    if: fromJSON(inputs.test-matrix)[0] != null
+    runs-on: ubuntu-latest
+    env:
+      # python-test passes python-version to `uv venv` but not to `uv sync`,
+      # which would otherwise pick the newest Python it finds. uv pip still
+      # installs into .venv: it searches virtual environments first.
+      UV_PYTHON: ${{ matrix['python-version'] || inputs.python-version }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(inputs.test-matrix) }}
+    steps:
+      - uses: actions/checkout@v6
+      - uses: ljmerza/misc-actions/actions/python-test@v2
+        with:
+          python-version: ${{ matrix['python-version'] || inputs.python-version }}
+          requirements-file: ${{ matrix['requirements-file'] }}
+          # pytest-cov is needed for --cov. When the requirements already pin it,
+          # this resolves to the pinned version and installs nothing.
+          extra-packages: ${{ matrix['extra-packages'] }} ${{ inputs.coverage-source != '' && 'pytest-cov' || '' }}
+          prerelease: ${{ matrix.prerelease || inputs.prerelease }}
+          coverage-source: ${{ inputs.coverage-source }}
+          coverage-fail-under: ${{ inputs.coverage-fail-under }}
+          env-vars: ${{ inputs.env-vars }}
+          codecov-token: ${{ secrets.CODECOV_TOKEN }}
+
+  mypy:
+    name: Mypy
+    if: inputs.mypy
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v7
+        with:
+          enable-cache: true
+
+      - name: Install dependencies
+        env:
+          PYTHON_VERSION: ${{ inputs.mypy-python-version || inputs.python-version }}
+          REQUIREMENTS_FILE: ${{ inputs.mypy-requirements-file }}
+          EXTRA_PACKAGES: ${{ inputs.mypy-extra-packages }}
+          PRERELEASE: ${{ inputs.prerelease }}
+        run: |
+          set -euo pipefail
+          uv python install "$PYTHON_VERSION"
+          if [ -z "$REQUIREMENTS_FILE" ] && [ -z "$EXTRA_PACKAGES" ]; then
+            uv sync --frozen --group dev --python "$PYTHON_VERSION"
+          else
+            uv venv --python "$PYTHON_VERSION"
+            if [ -n "$REQUIREMENTS_FILE" ]; then
+              uv pip install --prerelease="$PRERELEASE" -r "$REQUIREMENTS_FILE"
+            fi
+          fi
+          # mypy itself, unless a pin above already installed it. Word splitting
+          # on EXTRA_PACKAGES is intended: it is a list.
+          # shellcheck disable=SC2086
+          uv pip install --prerelease="$PRERELEASE" $EXTRA_PACKAGES mypy
+
+      - name: Mypy
+        env:
+          MYPY_ARGS: ${{ inputs.mypy-args }}
+        run: |
+          set -euo pipefail
+          # shellcheck disable=SC2086
+          .venv/bin/mypy $MYPY_ARGS

@@ -48,8 +48,20 @@ Run Ruff linter and formatter checks using uv.
 |-------|----------|---------|-------------|
 | `python-version` | no | `3.12` | Python version to install |
 | `working-directory` | no | `.` | Directory to lint |
+| `ruff-version` | no | `""` | Run this Ruff release through `uvx` (`0.15.10`, `latest`) instead of the project's dev group |
+| `format-check` | no | `true` | Also run `ruff format --check` |
+| `paths` | no | `.` | Whitespace-separated paths to check |
 
-> Requires `[dependency-groups] dev` in `pyproject.toml` with ruff as a dependency.
+> By default, requires `[dependency-groups] dev` in `pyproject.toml` with ruff as a dependency.
+> Set `ruff-version` for repos with no `pyproject.toml`/`uv.lock`; nothing is synced then:
+
+```yaml
+- uses: ljmerza/misc-actions/actions/ruff-lint@v2
+  with:
+    ruff-version: "0.15.10"
+    format-check: "false"
+    paths: custom_components tests
+```
 
 ---
 
@@ -90,6 +102,7 @@ Run pytest via uv, optionally with coverage and a Codecov upload.
 | `python-version` | no | `3.12` | Python version |
 | `working-directory` | no | `.` | Project root |
 | `coverage-source` | no | `""` | Comma-separated packages for `--cov=`. Empty runs plain pytest and skips the Codecov upload |
+| `coverage-fail-under` | no | `""` | Fail below this total coverage percentage (`--cov-fail-under`). Ignored without `coverage-source` |
 | `requirements-file` | no | `""` | Install from this pip requirements file instead of `uv sync` |
 | `extra-packages` | no | `""` | Extra packages installed after the main install |
 | `prerelease` | no | `if-necessary-or-explicit` | uv pre-release strategy for the two installs above |
@@ -361,6 +374,7 @@ Create a GitHub Release for an existing tag, attaching a build artifact uploaded
 | `artifact-name` | no | `dist` | Artifact to download and attach; empty releases without assets |
 | `artifact-path` | no | `dist` | Directory to download the artifact into |
 | `generate-notes` | no | `true` | Let GitHub write the notes from commits and PRs |
+| `notes-file` | no | `""` | Markdown file to use as the notes. With `generate-notes`, gh puts it above the generated notes |
 | `verify-tag` | no | `true` | Abort rather than create the tag if it does not already exist |
 | `prerelease` | no | `false` | Mark the release as a prerelease |
 | `github-token` | **yes** | — | Token with `contents: write` |
@@ -581,6 +595,172 @@ defaults to Node 24 and upgrades npm if the runner's is older.
 To attach the built tarball to a GitHub Release afterwards, add a job using
 [`github-release`](actions/github-release/action.yml) with
 `artifact-name: npm-package`.
+
+---
+
+### [`ha-integration-ci.yml`](.github/workflows/ha-integration-ci.yml)
+
+Reusable CI for Home Assistant custom integrations: hassfest, HACS validation,
+pytest with coverage over a matrix of Home Assistant versions, and optional Ruff
+and mypy. Each check is its own job.
+
+```yaml
+jobs:
+  ci:
+    uses: ljmerza/misc-actions/.github/workflows/ha-integration-ci.yml@v2
+    with:
+      test-matrix: >-
+        [{"name": "2026.3", "requirements-file": "requirements_test_min.txt"},
+         {"name": "2026.10", "requirements-file": "requirements_test.txt"}]
+      ruff: true
+      ruff-version: "0.15.10"
+      ruff-paths: custom_components tests
+    secrets: inherit
+```
+
+| Input | Required | Default | Description |
+|-------|----------|---------|-------------|
+| `test-matrix` | no | `[{"name": "tests", "requirements-file": "requirements_test.txt"}]` | JSON list of pytest runs, one object per HA version (keys below). `[]` skips pytest |
+| `python-version` | no | `3.14` | Python for matrix entries that don't set one |
+| `prerelease` | no | `allow` | uv pre-release strategy for entries that don't set one, also used by mypy |
+| `coverage-source` | no | `custom_components` | Comma-separated packages or paths for `--cov=`. Empty runs plain pytest |
+| `coverage-fail-under` | no | `""` | Fail a run below this total coverage percentage |
+| `env-vars` | no | `""` | Newline-separated `KEY=VALUE` env vars for tests |
+| `hassfest` | no | `true` | Run `home-assistant/actions/hassfest@master` |
+| `hacs` | no | `true` | Run `hacs/action@main` |
+| `hacs-category` | no | `integration` | HACS category |
+| `hacs-ignore` | no | `""` | Space-separated HACS checks to skip (e.g. `brands`) |
+| `ruff` | no | `false` | Run Ruff via [`ruff-lint`](actions/ruff-lint/action.yml) |
+| `ruff-version` | no | `latest` | Ruff release run through `uvx`. Empty uses the project's `uv.lock` dev group |
+| `ruff-paths` | no | `.` | Whitespace-separated paths for Ruff |
+| `ruff-format-check` | no | `false` | Also run `ruff format --check` |
+| `mypy` | no | `false` | Run mypy |
+| `mypy-requirements-file` | no | `""` | Requirements installed for mypy |
+| `mypy-extra-packages` | no | `""` | Extra packages installed for mypy after the file |
+| `mypy-python-version` | no | `""` | Python for mypy. Empty uses `python-version` |
+| `mypy-args` | no | `""` | Extra arguments passed to `mypy` |
+
+| Secret | Required | Description |
+|--------|----------|-------------|
+| `CODECOV_TOKEN` | no | Codecov upload token, used by every matrix entry |
+
+Keys of a `test-matrix` entry, each falling back to the workflow input of the same
+name when omitted:
+
+| Key | Description |
+|-----|-------------|
+| `name` | Shown in the job name, `Pytest (<name>)`. Use the HA version |
+| `requirements-file` | pip requirements to install. **Omit for `uv sync --frozen --group dev`** |
+| `extra-packages` | Packages installed after the main install |
+| `prerelease` | uv pre-release strategy |
+| `python-version` | Python version. HA 2026.3 and later need 3.14. Also applies to `uv sync` (set as `UV_PYTHON`) |
+
+The ha-procare-connect pattern is one requirements file per supported HA: the
+oldest in `hacs.json` and the newest the suite is pinned to. Each pins one
+`pytest-homeassistant-custom-component` (or, from HA 2026.11,
+`pytest-homeassistant`), which pins the matching `homeassistant`. A uv project
+with a dev group uses an entry without a file, e.g. `[{"name": "dev"}]`.
+
+> `pytest-cov` is added to every run when `coverage-source` is set. If the
+> requirements already pin it, the pin wins and nothing extra is installed.
+
+> mypy reads its strictness and files from the repo's `mypy.ini` /
+> `pyproject.toml`; this workflow runs plain `mypy` plus `mypy-args`. It
+> installs `mypy-requirements-file`, then `mypy-extra-packages` and `mypy` into
+> a venv, or with both inputs empty syncs the uv dev group. A `mypy` pin in
+> either place wins over the unpinned one.
+
+> `prerelease` defaults to `allow` because some HA releases pin a pre-release
+> (`aiohasupervisor==0.2.2b5` in 2025.1), which uv's default rejects. It also
+> lets an unpinned dependency resolve to a pre-release, so pin what you test.
+
+The triggers belong in the caller. The standard set is push to the default
+branch, pull requests, manual runs and a weekly schedule, so hassfest and HACS
+catch upstream changes on quiet repos:
+
+```yaml
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+  schedule:
+    - cron: "0 0 * * 0"
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  ci:
+    uses: ljmerza/misc-actions/.github/workflows/ha-integration-ci.yml@v2
+    with:
+      test-matrix: >-
+        [{"name": "2026.3", "requirements-file": "requirements_test_min.txt"},
+         {"name": "2026.10", "requirements-file": "requirements_test.txt"}]
+    secrets: inherit
+```
+
+---
+
+### [`ha-integration-release.yml`](.github/workflows/ha-integration-release.yml)
+
+Reusable release for Home Assistant custom integrations, run on a tag push. In
+order:
+
+1. **Version check.** `manifest.json`'s `version` must equal the tag minus a
+   leading `v` (`v1.2.0` and `1.2.0` both match `1.2.0`), or the run fails. The
+   manifest is never rewritten, so bump it before tagging.
+2. **Tests.** The same pytest matrix as [`ha-integration-ci.yml`](.github/workflows/ha-integration-ci.yml),
+   as a gate (hassfest, HACS, Ruff and mypy are left to CI).
+3. **Asset.** If `hacs.json` sets `zip_release`, the contents of
+   `custom_components/<domain>/` are zipped at the archive root under
+   `hacs.json`'s `filename`. Otherwise there is no asset and HACS installs from
+   the tag's source.
+4. **Release.** [`github-release`](actions/github-release/action.yml) creates
+   the release. The notes are the changelog's section for the version when it
+   has one, otherwise GitHub generates them.
+
+```yaml
+jobs:
+  release:
+    permissions:
+      contents: write
+    uses: ljmerza/misc-actions/.github/workflows/ha-integration-release.yml@v2
+    with:
+      test-matrix: >-
+        [{"name": "2026.3", "requirements-file": "requirements_test_min.txt"},
+         {"name": "2026.10", "requirements-file": "requirements_test.txt"}]
+```
+
+| Input | Required | Default | Description |
+|-------|----------|---------|-------------|
+| `title` | no | `""` | Release title. Empty uses `<hacs.json name> <tag>`, or the tag alone |
+| `domain` | no | `""` | Directory under `custom_components/`. Empty detects it when there is exactly one |
+| `changelog-file` | no | `CHANGELOG.md` | Changelog to take the notes from |
+| `tests` | no | `true` | Run the pytest matrix before releasing. Turn off (or pass `test-matrix: "[]"`) for repos with no tests |
+| `test-matrix` | no | _(as CI)_ | See [`ha-integration-ci.yml`](.github/workflows/ha-integration-ci.yml) |
+| `python-version` | no | `3.14` | As CI |
+| `prerelease` | no | `allow` | As CI: the uv strategy, not the GitHub prerelease flag |
+| `coverage-source` | no | `custom_components` | As CI |
+| `coverage-fail-under` | no | `""` | As CI |
+| `env-vars` | no | `""` | As CI |
+
+> The calling job must grant `contents: write`. The workflow keeps everything
+> else at `contents: read` and raises only the release job.
+
+> Changelog headings that match version `1.2.0`: `## [1.2.0]`, `## 1.2.0`,
+> `## [1.2.0] - 2026-01-01` and `## [1.2.0] — 2026-01-01`. The section runs to
+> the next `## ` heading. CRLF files work. No file, no matching heading or an
+> empty section all fall back to generated notes.
+
+> The release runs on the tag, so `concurrency` should not cancel in progress:
+> a release half-published is worse than one that waits.
 
 ---
 
@@ -895,4 +1075,83 @@ jobs:
     with:
       package-name: my-app
     secrets: inherit
+```
+
+---
+
+### Home Assistant Custom Integration
+
+Two files. Both read the same test matrix, so keep the JSON identical.
+
+**`.github/workflows/ci.yml`**:
+```yaml
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+  schedule:
+    - cron: "0 0 * * 0"
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  ci:
+    uses: ljmerza/misc-actions/.github/workflows/ha-integration-ci.yml@v2
+    with:
+      # Oldest supported HA (hacs.json) and the newest the suite is pinned to.
+      test-matrix: >-
+        [{"name": "2026.3", "requirements-file": "requirements_test_min.txt"},
+         {"name": "2026.10", "requirements-file": "requirements_test.txt"}]
+      ruff: true
+      ruff-version: "0.15.10"
+      ruff-paths: custom_components tests
+      mypy: true
+      mypy-requirements-file: requirements_test.txt
+      mypy-extra-packages: mypy==2.4.1
+    secrets: inherit
+```
+
+**`.github/workflows/release.yml`**:
+```yaml
+name: Release
+
+# Bump manifest.json (and CHANGELOG.md), merge, then push a tag like v1.2.0.
+on:
+  push:
+    tags: ["v*"]
+
+# Never cancel a release mid-publish.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref_name }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  release:
+    permissions:
+      contents: write
+    uses: ljmerza/misc-actions/.github/workflows/ha-integration-release.yml@v2
+    with:
+      test-matrix: >-
+        [{"name": "2026.3", "requirements-file": "requirements_test_min.txt"},
+         {"name": "2026.10", "requirements-file": "requirements_test.txt"}]
+```
+
+A uv project with a dev group (`uv sync --frozen --group dev`) and no coverage
+setup swaps the matrix for:
+
+```yaml
+    with:
+      test-matrix: '[{"name": "dev", "python-version": "3.13"}]'
+      coverage-source: ""
 ```
